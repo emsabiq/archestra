@@ -5,6 +5,7 @@ import {
   TOOL_ARTIFACT_WRITE_FULL_NAME,
   TOOL_TODO_WRITE_FULL_NAME,
 } from "@shared";
+import { eq } from "drizzle-orm";
 import db, { schema } from "@/database";
 import { describe, expect, test } from "@/test";
 import AgentModel from "./agent";
@@ -2602,6 +2603,156 @@ describe("AgentModel", () => {
       });
 
       expect(agent.slug).toBe("test-gateway");
+    });
+
+    test("reuses slug after an agent is soft-deleted", async () => {
+      const original = await AgentModel.create({
+        name: "Reusable Gateway",
+        agentType: "mcp_gateway",
+        teams: [],
+        scope: "org",
+      });
+
+      expect(original.slug).toBe("reusable-gateway");
+      expect(await AgentModel.delete(original.id)).toBe(true);
+
+      const replacement = await AgentModel.create({
+        name: "Reusable Gateway",
+        agentType: "mcp_gateway",
+        teams: [],
+        scope: "org",
+      });
+
+      expect(replacement.id).not.toBe(original.id);
+      expect(replacement.slug).toBe("reusable-gateway");
+    });
+  });
+
+  describe("soft-delete", () => {
+    test("delete stamps deletedAt and hides the agent from model reads", async () => {
+      const kept = await AgentModel.create({
+        name: "Kept Agent",
+        teams: [],
+        scope: "org",
+      });
+      const deleted = await AgentModel.create({
+        name: "Deleted Agent",
+        teams: [],
+        scope: "org",
+      });
+
+      expect(await AgentModel.delete(deleted.id)).toBe(true);
+
+      const allAgents = await AgentModel.findAll();
+      expect(allAgents.map((agent) => agent.id)).toContain(kept.id);
+      expect(allAgents.map((agent) => agent.id)).not.toContain(deleted.id);
+      expect(await AgentModel.findById(deleted.id)).toBeNull();
+      expect(await AgentModel.exists(deleted.id)).toBe(false);
+
+      const [row] = await db
+        .select()
+        .from(schema.agentsTable)
+        .where(eq(schema.agentsTable.id, deleted.id));
+      expect(row.deletedAt).toBeInstanceOf(Date);
+    });
+
+    test("delete preserves previous set-null behavior for dependent records", async () => {
+      const user = await db
+        .insert(schema.usersTable)
+        .values({
+          id: crypto.randomUUID(),
+          name: "Soft Delete User",
+          email: `${crypto.randomUUID()}@test.com`,
+          emailVerified: true,
+        })
+        .returning()
+        .then(([row]) => row);
+      const organization = await db
+        .insert(schema.organizationsTable)
+        .values({
+          id: crypto.randomUUID(),
+          name: "Soft Delete Org",
+          slug: `soft-delete-${crypto.randomUUID().slice(0, 8)}`,
+          createdAt: new Date(),
+          theme: "cosmic-night",
+          customFont: "lato",
+        })
+        .returning()
+        .then(([row]) => row);
+      const agent = await AgentModel.create({
+        name: "Agent With Dependents",
+        organizationId: organization.id,
+        teams: [],
+        scope: "org",
+      });
+      const [conversation] = await db
+        .insert(schema.conversationsTable)
+        .values({
+          userId: user.id,
+          organizationId: organization.id,
+          agentId: agent.id,
+          title: "Dependent Conversation",
+          selectedModel: "gpt-4o",
+        })
+        .returning();
+      const [interaction] = await db
+        .insert(schema.interactionsTable)
+        .values({
+          profileId: agent.id,
+          request: { model: "gpt-4o", messages: [] },
+          response: {
+            id: "response-id",
+            object: "chat.completion",
+            created: Date.now(),
+            model: "gpt-4o",
+            choices: [],
+          },
+          type: "openai:chatCompletions",
+        })
+        .returning();
+      const [toolCall] = await db
+        .insert(schema.mcpToolCallsTable)
+        .values({
+          agentId: agent.id,
+          mcpServerName: "test-server",
+          method: "tools/call",
+        })
+        .returning();
+
+      expect(await AgentModel.delete(agent.id)).toBe(true);
+
+      const [conversationRow] = await db
+        .select()
+        .from(schema.conversationsTable)
+        .where(eq(schema.conversationsTable.id, conversation.id));
+      const [interactionRow] = await db
+        .select()
+        .from(schema.interactionsTable)
+        .where(eq(schema.interactionsTable.id, interaction.id));
+      const [toolCallRow] = await db
+        .select()
+        .from(schema.mcpToolCallsTable)
+        .where(eq(schema.mcpToolCallsTable.id, toolCall.id));
+
+      expect(conversationRow.agentId).toBeNull();
+      expect(interactionRow.profileId).toBeNull();
+      expect(toolCallRow.agentId).toBeNull();
+    });
+
+    test("hardDelete physically removes an agent row", async () => {
+      const agent = await AgentModel.create({
+        name: "Purge Agent",
+        teams: [],
+        scope: "org",
+      });
+
+      expect(await AgentModel.hardDelete(agent.id)).toBe(true);
+
+      const rows = await db
+        .select()
+        .from(schema.agentsTable)
+        .where(eq(schema.agentsTable.id, agent.id));
+      expect(rows).toHaveLength(0);
     });
   });
 

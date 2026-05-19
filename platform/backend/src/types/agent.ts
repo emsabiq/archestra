@@ -194,18 +194,20 @@ function validateIncomingEmailDomain(
 export const SelectAgentSchema = createSelectSchema(
   schema.agentsTable,
   selectExtendedFields,
-).extend({
-  tools: z.array(SelectToolSchema),
-  teams: z.array(AgentTeamInfoSchema),
-  labels: z.array(AgentLabelWithDetailsSchema),
-  authorName: z.string().nullable().optional(),
-  knowledgeBaseIds: z.array(z.string()),
-  connectorIds: z.array(z.string()),
-  suggestedPrompts: z
-    .array(SuggestedPromptInputSchema)
-    .max(MAX_SUGGESTED_PROMPTS)
-    .default([]),
-});
+)
+  .omit({ deletedAt: true })
+  .extend({
+    tools: z.array(SelectToolSchema),
+    teams: z.array(AgentTeamInfoSchema),
+    labels: z.array(AgentLabelWithDetailsSchema),
+    authorName: z.string().nullable().optional(),
+    knowledgeBaseIds: z.array(z.string()),
+    connectorIds: z.array(z.string()),
+    suggestedPrompts: z
+      .array(SuggestedPromptInputSchema)
+      .max(MAX_SUGGESTED_PROMPTS)
+      .default([]),
+  });
 
 // Base schema without refinement - can be used with .partial()
 export const InsertAgentSchemaBase = createInsertSchema(
@@ -230,6 +232,7 @@ export const InsertAgentSchemaBase = createInsertSchema(
     slug: true,
     createdAt: true,
     updatedAt: true,
+    deletedAt: true,
     authorId: true,
     isPersonalGateway: true,
   });
@@ -260,6 +263,7 @@ export const UpdateAgentSchemaBase = createUpdateSchema(
     slug: true,
     createdAt: true,
     updatedAt: true,
+    deletedAt: true,
     authorId: true,
     isPersonalGateway: true,
   });

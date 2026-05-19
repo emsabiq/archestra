@@ -25,6 +25,11 @@ import {
 } from "drizzle-orm";
 import { clearChatMcpClient } from "@/clients/chat-mcp-client";
 import db, { schema } from "@/database";
+import { notDeleted } from "@/database/schemas/_soft-delete";
+import {
+  hardDelete as hardDeleteRows,
+  softDelete,
+} from "@/database/soft-delete";
 import {
   createPaginatedResult,
   type PaginatedResult,
@@ -50,6 +55,17 @@ import MemberModel from "./member";
 import ToolModel from "./tool";
 
 class AgentModel {
+  private static activeAgentWhere(
+    ...conditions: (SQL | undefined)[]
+  ): SQL | undefined {
+    return and(
+      notDeleted(schema.agentsTable),
+      ...conditions.filter(
+        (condition): condition is SQL => condition !== undefined,
+      ),
+    );
+  }
+
   static async findBasicByOrganizationIdAndIds(params: {
     organizationId: string;
     agentIds: string[];
@@ -68,7 +84,7 @@ class AgentModel {
       })
       .from(schema.agentsTable)
       .where(
-        and(
+        AgentModel.activeAgentWhere(
           eq(schema.agentsTable.organizationId, organizationId),
           inArray(schema.agentsTable.id, agentIds),
         ),
@@ -290,7 +306,7 @@ class AgentModel {
       .$dynamic();
 
     // Build where conditions
-    const whereConditions: SQL[] = [];
+    const whereConditions: SQL[] = [notDeleted(schema.agentsTable)];
 
     // Filter by agentTypes if specified (array of types)
     if (options?.agentTypes && options.agentTypes.length > 0) {
@@ -405,6 +421,7 @@ class AgentModel {
   ): Promise<Agent[]> {
     const whereConditions: SQL[] = [
       eq(schema.agentsTable.organizationId, organizationId),
+      notDeleted(schema.agentsTable),
     ];
 
     if (options?.agentType !== undefined) {
@@ -491,6 +508,7 @@ class AgentModel {
     const whereConditions: SQL[] = [
       eq(schema.agentsTable.organizationId, organizationId),
       inArray(schema.agentsTable.id, accessibleAgentIds),
+      notDeleted(schema.agentsTable),
     ];
 
     if (options?.agentType !== undefined) {
@@ -585,11 +603,14 @@ class AgentModel {
         eq(schema.agentLabelsTable.agentId, schema.agentsTable.id),
       )
       .where(
-        or(
-          ...pairs.map((pair) =>
-            and(
-              eq(schema.agentLabelsTable.keyId, pair.keyId),
-              eq(schema.agentLabelsTable.valueId, pair.valueId),
+        and(
+          notDeleted(schema.agentsTable),
+          or(
+            ...pairs.map((pair) =>
+              and(
+                eq(schema.agentLabelsTable.keyId, pair.keyId),
+                eq(schema.agentLabelsTable.valueId, pair.valueId),
+              ),
             ),
           ),
         ),
@@ -620,6 +641,7 @@ class AgentModel {
           eq(schema.agentsTable.agentType, "agent"),
           eq(schema.agentsTable.builtIn, false),
           ne(schema.agentsTable.scope, "personal"),
+          notDeleted(schema.agentsTable),
         ),
       )
       .orderBy(asc(schema.agentsTable.name));
@@ -653,6 +675,7 @@ class AgentModel {
               eq(schema.agentsTable.authorId, userId),
             ),
           ),
+          notDeleted(schema.agentsTable),
         ),
       )
       .orderBy(asc(schema.agentsTable.name));
@@ -686,7 +709,7 @@ class AgentModel {
       AgentModel.getPersonalAgentPriorityOrderClauses(userId);
 
     // Build where clause for filters and access control
-    const whereConditions: SQL[] = [];
+    const whereConditions: SQL[] = [notDeleted(schema.agentsTable)];
 
     // Add name filter if provided
     if (filters?.name) {
@@ -882,6 +905,7 @@ class AgentModel {
             ),
         })
         .from(schema.agentsTable)
+        .where(notDeleted(schema.agentsTable))
         .as("knowledgeSourcesCounts");
 
       query = query
@@ -953,7 +977,11 @@ class AgentModel {
           schema.toolsTable,
           eq(schema.agentToolsTable.toolId, schema.toolsTable.id),
         )
-        .where(inArray(schema.agentsTable.id, sortedAgentIds)),
+        .where(
+          AgentModel.activeAgentWhere(
+            inArray(schema.agentsTable.id, sortedAgentIds),
+          ),
+        ),
       db.select({ total: count() }).from(schema.agentsTable).where(whereClause),
     ]);
 
@@ -1079,7 +1107,7 @@ class AgentModel {
     const [result] = await db
       .select({ id: schema.agentsTable.id })
       .from(schema.agentsTable)
-      .where(eq(schema.agentsTable.id, id))
+      .where(AgentModel.activeAgentWhere(eq(schema.agentsTable.id, id)))
       .limit(1);
 
     return result !== undefined;
@@ -1114,7 +1142,9 @@ class AgentModel {
           authorId: schema.agentsTable.authorId,
         })
         .from(schema.agentsTable)
-        .where(inArray(schema.agentsTable.id, ids)),
+        .where(
+          AgentModel.activeAgentWhere(inArray(schema.agentsTable.id, ids)),
+        ),
       AgentTeamModel.getTeamDetailsForAgents(ids),
     ]);
 
@@ -1152,7 +1182,7 @@ class AgentModel {
     const results = await db
       .select({ id: schema.agentsTable.id })
       .from(schema.agentsTable)
-      .where(inArray(schema.agentsTable.id, ids));
+      .where(AgentModel.activeAgentWhere(inArray(schema.agentsTable.id, ids)));
 
     return new Set(results.map((r) => r.id));
   }
@@ -1185,7 +1215,7 @@ class AgentModel {
         schema.toolsTable,
         eq(schema.agentToolsTable.toolId, schema.toolsTable.id),
       )
-      .where(eq(schema.agentsTable.id, id));
+      .where(AgentModel.activeAgentWhere(eq(schema.agentsTable.id, id)));
 
     if (rows.length === 0) {
       return null;
@@ -1250,7 +1280,7 @@ class AgentModel {
         eq(schema.agentToolsTable.toolId, schema.toolsTable.id),
       )
       .where(
-        and(
+        AgentModel.activeAgentWhere(
           eq(schema.agentsTable.isDefault, true),
           eq(schema.agentsTable.agentType, "profile"),
         ),
@@ -1301,7 +1331,7 @@ class AgentModel {
         eq(schema.agentToolsTable.toolId, schema.toolsTable.id),
       )
       .where(
-        and(
+        AgentModel.activeAgentWhere(
           eq(schema.agentsTable.isDefault, true),
           eq(schema.agentsTable.agentType, agentType),
         ),
@@ -1378,7 +1408,7 @@ class AgentModel {
     const [existingAgent] = await db
       .select()
       .from(schema.agentsTable)
-      .where(eq(schema.agentsTable.id, id));
+      .where(AgentModel.activeAgentWhere(eq(schema.agentsTable.id, id)));
 
     if (!existingAgent) {
       return null;
@@ -1393,6 +1423,7 @@ class AgentModel {
           and(
             eq(schema.agentsTable.isDefault, true),
             eq(schema.agentsTable.agentType, existingAgent.agentType),
+            notDeleted(schema.agentsTable),
           ),
         );
     }
@@ -1402,7 +1433,7 @@ class AgentModel {
       const [row] = await db
         .update(schema.agentsTable)
         .set(agent)
-        .where(eq(schema.agentsTable.id, id))
+        .where(AgentModel.activeAgentWhere(eq(schema.agentsTable.id, id)))
         .returning();
 
       if (!row) {
@@ -1510,6 +1541,7 @@ class AgentModel {
   ): Promise<Agent | null> {
     const conditions: SQL[] = [
       sql`${schema.agentsTable.builtInAgentConfig}->>'name' = ${builtInName}`,
+      notDeleted(schema.agentsTable),
     ];
     if (organizationId) {
       conditions.push(eq(schema.agentsTable.organizationId, organizationId));
@@ -1551,11 +1583,43 @@ class AgentModel {
   }
 
   static async delete(id: string): Promise<boolean> {
-    const rows = await db
-      .delete(schema.agentsTable)
-      .where(eq(schema.agentsTable.id, id))
-      .returning({ id: schema.agentsTable.id });
-    return rows.length > 0;
+    const deletedCount = await db.transaction(async (tx) => {
+      const count = await softDelete(
+        tx,
+        schema.agentsTable,
+        eq(schema.agentsTable.id, id),
+      );
+
+      if (count === 0) {
+        return 0;
+      }
+
+      await tx
+        .update(schema.conversationsTable)
+        .set({ agentId: null })
+        .where(eq(schema.conversationsTable.agentId, id));
+      await tx
+        .update(schema.interactionsTable)
+        .set({ profileId: null })
+        .where(eq(schema.interactionsTable.profileId, id));
+      await tx
+        .update(schema.mcpToolCallsTable)
+        .set({ agentId: null })
+        .where(eq(schema.mcpToolCallsTable.agentId, id));
+
+      return count;
+    });
+
+    return deletedCount > 0;
+  }
+
+  static async hardDelete(id: string): Promise<boolean> {
+    const deletedCount = await hardDeleteRows(
+      db,
+      schema.agentsTable,
+      eq(schema.agentsTable.id, id),
+    );
+    return deletedCount > 0;
   }
 
   /** Check if an agent has any Playwright tools assigned via agent_tools. */
@@ -1625,7 +1689,7 @@ class AgentModel {
       .select()
       .from(schema.agentsTable)
       .where(
-        and(
+        AgentModel.activeAgentWhere(
           eq(schema.agentsTable.organizationId, organizationId),
           eq(schema.agentsTable.authorId, userId),
           eq(schema.agentsTable.agentType, "mcp_gateway"),
@@ -1733,6 +1797,7 @@ class AgentModel {
           ),
           eq(schema.agentsTable.agentType, "mcp_gateway"),
           eq(schema.agentsTable.isPersonalGateway, true),
+          notDeleted(schema.agentsTable),
         ),
       )
       .where(isNull(schema.agentsTable.id));
@@ -1761,7 +1826,7 @@ class AgentModel {
           schema.agentsTable.organizationId,
           schema.agentsTable.authorId,
         ],
-        where: sql`${schema.agentsTable.agentType} = 'mcp_gateway' AND ${schema.agentsTable.isPersonalGateway} = true`,
+        where: sql`${schema.agentsTable.agentType} = 'mcp_gateway' AND ${schema.agentsTable.isPersonalGateway} = true AND ${schema.agentsTable.deletedAt} IS NULL`,
       })
       .returning({ id: schema.agentsTable.id });
 
@@ -1784,15 +1849,37 @@ class AgentModel {
    * and become permanently undeletable through the API guard.
    */
   static async deletePersonalMcpGatewaysForUser(userId: string): Promise<void> {
-    await db
-      .delete(schema.agentsTable)
-      .where(
-        and(
-          eq(schema.agentsTable.authorId, userId),
-          eq(schema.agentsTable.agentType, "mcp_gateway"),
-          eq(schema.agentsTable.isPersonalGateway, true),
-        ),
-      );
+    await db.transaction(async (tx) => {
+      const rows = await tx
+        .update(schema.agentsTable)
+        .set({ deletedAt: new Date() })
+        .where(
+          AgentModel.activeAgentWhere(
+            eq(schema.agentsTable.authorId, userId),
+            eq(schema.agentsTable.agentType, "mcp_gateway"),
+            eq(schema.agentsTable.isPersonalGateway, true),
+          ),
+        )
+        .returning({ id: schema.agentsTable.id });
+
+      const agentIds = rows.map((row) => row.id);
+      if (agentIds.length === 0) {
+        return;
+      }
+
+      await tx
+        .update(schema.conversationsTable)
+        .set({ agentId: null })
+        .where(inArray(schema.conversationsTable.agentId, agentIds));
+      await tx
+        .update(schema.interactionsTable)
+        .set({ profileId: null })
+        .where(inArray(schema.interactionsTable.profileId, agentIds));
+      await tx
+        .update(schema.mcpToolCallsTable)
+        .set({ agentId: null })
+        .where(inArray(schema.mcpToolCallsTable.agentId, agentIds));
+    });
   }
 
   /**
@@ -1804,9 +1891,11 @@ class AgentModel {
       .select({ id: schema.agentsTable.id })
       .from(schema.agentsTable)
       .where(
-        or(
-          sql`${schema.agentsTable.id}::text = ${idOrSlug}`,
-          eq(schema.agentsTable.slug, idOrSlug),
+        AgentModel.activeAgentWhere(
+          or(
+            sql`${schema.agentsTable.id}::text = ${idOrSlug}`,
+            eq(schema.agentsTable.slug, idOrSlug),
+          ),
         ),
       )
       .limit(1);
@@ -1877,7 +1966,7 @@ class AgentModel {
     } catch (error) {
       if (created) {
         try {
-          await AgentModel.delete(created.id);
+          await AgentModel.hardDelete(created.id);
         } catch {
           // ignore cleanup errors
         }
@@ -1892,7 +1981,7 @@ class AgentModel {
     const [existing] = await db
       .select({ id: schema.agentsTable.id })
       .from(schema.agentsTable)
-      .where(eq(schema.agentsTable.slug, baseSlug))
+      .where(AgentModel.activeAgentWhere(eq(schema.agentsTable.slug, baseSlug)))
       .limit(1);
 
     if (existing) {
